@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI 全能宠物实验室 - 智能交互进阶版</title>
+    
+    <!-- 优先加载外部库并确保顺序 -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    
+    <style>
+        :root {
+            --bg-color: #f0f4f8;
+            --pet-main: #ffcc80;
+            --pet-dark: #fb8c00;
+            --pet-accent: rgba(255,255,255,0.3);
+            --ball-color: #ff5252;
+            --pet-scale: 1;
+            --wag-speed: 0.8s;
+        }
+
+        body, html {
+            margin: 0; padding: 0;
+            width: 100%; height: 100%;
+            overflow: hidden;
+            background-color: var(--bg-color);
+            font-family: 'Segoe UI', system-ui, sans-serif;
+            transition: background-color 0.8s ease;
+        }
+
+        /* UI Styling */
+        #top-ui {
+            position: fixed; top: 20px; left: 50%;
+            transform: translateX(-50%);
+            display: flex; flex-direction: column; align-items: center;
+            gap: 12px; z-index: 1000;
+        }
+
+        #right-ui {
+            position: fixed; right: 20px; top: 50%;
+            transform: translateY(-50%);
+            display: flex; flex-direction: column;
+            gap: 15px; z-index: 1000;
+        }
+
+        .btn-ui {
+            background: white; border: none;
+            padding: 12px 24px; border-radius: 30px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.1);
+            cursor: pointer; font-weight: bold; color: #455a64;
+            display: flex; align-items: center; gap: 8px;
+            transition: all 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+        }
+        .btn-ui:hover { transform: translateY(-2px) scale(1.05); }
+        .btn-action { width: 120px; justify-content: center; background: #fffbe6; border: 2px solid #ffe58f; }
+
+        #video-container {
+            position: fixed; bottom: 20px; right: 20px;
+            width: 160px; height: 120px;
+            border-radius: 15px; overflow: hidden;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.2);
+            border: 4px solid white; z-index: 100;
+            transform: scaleX(-1);
+        }
+        canvas#output_canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+        video#input_video { display: none; }
+
+        #stage {
+            position: relative; width: 100vw; height: 100vh;
+            display: flex; justify-content: center; align-items: center;
+            background: radial-gradient(circle, #fff 0%, var(--bg-color) 100%);
+        }
+
+        .prop { 
+            position: absolute; z-index: 500; 
+            transition: transform 0.1s linear; 
+            cursor: grab;
+        }
+        .prop.grabbed { 
+            z-index: 1001; cursor: grabbing; 
+            filter: drop-shadow(0 15px 25px rgba(0,0,0,0.2)); 
+            transition: none; 
+        }
+        
+        #item-bone { width: 100px; height: 50px; left: calc(50% - 150px); bottom: 80px; }
+        #item-ball { width: 50px; height: 50px; left: calc(50% + 100px); bottom: 80px; }
+
+        #pet-container {
+            position: absolute; 
+            width: 400px; height: 400px;
+            transform-origin: center center;
+            /* 组合缩放变量 */
+            transform: scale(var(--pet-scale));
+            transition: transform 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275), left 1.5s ease-in-out, top 1.5s ease-in-out;
+            will-change: transform, left, top;
+        }
+
+        .pet-svg { width: 100%; height: 100%; overflow: visible; }
+        .body-group { transform-origin: bottom center; animation: breath 3s infinite ease-in-out; }
+        @keyframes breath { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.02, 0.98); } }
+
+        .tail-anchor { transform: translate(60px, 145px); }
+        .tail-path { 
+            animation: wag var(--wag-speed) infinite ease-in-out; 
+            transform-origin: 0% 50%;
+            transition: d 0.5s ease, stroke-width 0.5s ease;
+        }
+        @keyframes wag { 0%, 100% { transform: rotate(-15deg); } 50% { transform: rotate(25deg); } }
+
+        .anim-roll { animation: pet-roll 0.8s ease-in-out; }
+        @keyframes pet-roll {
+            0% { transform: scale(var(--pet-scale)) rotate(0deg); }
+            100% { transform: scale(var(--pet-scale)) rotate(360deg); }
+        }
+
+        .anim-dance { animation: pet-dance 0.5s infinite alternate ease-in-out; }
+        @keyframes pet-dance {
+            0% { transform: scale(var(--pet-scale)) translateY(0) rotate(-5deg); }
+            100% { transform: scale(var(--pet-scale)) translateY(-30px) rotate(5deg); }
+        }
+
+        .anim-flip { animation: pet-flip 0.4s infinite ease-in-out; }
+        @keyframes pet-flip {
+            0%, 100% { transform: scale(var(--pet-scale)) scaleX(1); }
+            50% { transform: scale(var(--pet-scale)) scaleX(-1); }
+        }
+
+        .bone-mouth { display: none; transform: translate(100px, 92px); }
+        .eating .bone-mouth { display: block; }
+        
+        .flash-zoom { 
+            transform: scale(calc(var(--pet-scale) * 2.5)) translate(0, 50px) !important; 
+            z-index: 2000;
+        }
+
+        #hand-cursor {
+            position: fixed; width: 30px; height: 30px;
+            border: 3px solid rgba(255,255,255,0.8);
+            border-radius: 50%; pointer-events: none; z-index: 2100; display: none;
+            box-shadow: 0 0 15px rgba(0,0,0,0.1);
+        }
+
+        #loader {
+            position: fixed; inset: 0; background: #fff;
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+            z-index: 3000;
+        }
+
+        .particle {
+            position: absolute; pointer-events: none;
+            animation: particle-fly 1s forwards;
+            font-size: 24px; z-index: 2500;
+        }
+        @keyframes particle-fly { 
+            0% { transform: translate(0,0) scale(1); opacity: 1; } 
+            100% { transform: translate(var(--dx), var(--dy)) rotate(20deg) scale(0); opacity: 0; } 
+        }
+
+        /* 路径过渡动画 */
+        #ear-l, #ear-r, #face-circle, #pet-body {
+            transition: d 0.5s ease, r 0.5s ease, fill 0.5s ease;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="loader">
+        <div style="width:40px; height:40px; border:4px solid #f3f3f3; border-top:4px solid #ffcc80; border-radius:50%; animation:spin 1s linear infinite;"></div>
+        <p style="margin-top:20px; color:#888;">正在注入新的基因序列...</p>
+    </div>
+
+    <div id="top-ui">
+        <button class="btn-ui" onclick="evolve()">🧬 随机突变</button>
+        <div id="status-bar" style="background:rgba(255,255,255,0.8); padding:8px 20px; border-radius:20px; font-size:14px; color:#666; backdrop-filter: blur(5px); text-align: center;">
+            正在初始化摄像头...请稍等
+        </div>
+    </div>
+
+    <div id="right-ui">
+        <button class="btn-ui btn-action" onclick="playAnim('roll')">🌀 打滚</button>
+        <button class="btn-ui btn-action" onclick="playAnim('dance')">💃 跳舞</button>
+        <button class="btn-ui btn-action" onclick="playAnim('flip')">↔️ 反转</button>
+    </div>
+
+    <div id="hand-cursor"></div>
+
+    <div id="stage">
+        <div id="item-bone" class="prop">
+            <svg viewBox="0 0 120 60">
+                <g filter="drop-shadow(0 2px 2px rgba(0,0,0,0.2))">
+                    <rect x="30" y="22" width="60" height="16" fill="#f8f9fa" stroke="#d1d5db" stroke-width="2"/>
+                    <circle cx="28" cy="22" r="14" fill="#f8f9fa" stroke="#d1d5db" stroke-width="2"/>
+                    <circle cx="28" cy="38" r="14" fill="#f8f9fa" stroke="#d1d5db" stroke-width="2"/>
+                    <circle cx="92" cy="22" r="14" fill="#f8f9fa" stroke="#d1d5db" stroke-width="2"/>
+                    <circle cx="92" cy="38" r="14" fill="#f8f9fa" stroke="#d1d5db" stroke-width="2"/>
+                </g>
+            </svg>
+        </div>
+
+        <div id="item-ball" class="prop">
+            <svg viewBox="0 0 50 50">
+                <circle cx="25" cy="25" r="23" fill="var(--ball-color)" stroke="#fff" stroke-width="2"/>
+                <path d="M10,10 Q25,25 10,40 M40,10 Q25,25 40,40" fill="none" stroke="rgba(255,255,255,0.4)" stroke-width="3" stroke-linecap="round"/>
+            </svg>
+        </div>
+
+        <div id="pet-container">
+            <svg id="main-svg" class="pet-svg" viewBox="0 0 200 200">
+                <ellipse cx="100" cy="185" rx="70" ry="10" fill="rgba(0,0,0,0.05)" />
+                <g class="body-group" id="pet-body-group">
+                    <g class="tail-anchor">
+                        <path id="pet-tail" class="tail-path" d="M0,0 Q-30,-20 -45,10" stroke="var(--pet-main)" stroke-width="12" stroke-linecap="round" fill="none" />
+                    </g>
+                    
+                    <rect id="pet-body" x="50" y="100" width="100" height="75" rx="35" fill="var(--pet-main)" />
+                    
+                    <g id="pet-head">
+                        <!-- 耳朵路径现在会被动态修改 -->
+                        <path id="ear-l" d="M70,70 Q50,20 40,70" fill="var(--pet-dark)" />
+                        <path id="ear-r" d="M130,70 Q150,20 160,70" fill="var(--pet-dark)" />
+                        <circle id="face-circle" cx="100" cy="85" r="48" fill="var(--pet-main)" />
+                        
+                        <g id="eyes-normal"><circle cx="82" cy="80" r="6" fill="#333" /><circle cx="118" cy="80" r="6" fill="#333" /></g>
+                        <g id="eyes-happy" style="display:none"><path d="M72,80 Q82,70 92,80" fill="none" stroke="#333" stroke-width="4" stroke-linecap="round" /><path d="M108,80 Q118,70 128,80" fill="none" stroke="#333" stroke-width="4" stroke-linecap="round" /></g>
+                        <g id="eyes-closed" style="display:none"><line x1="75" y1="80" x2="89" y2="80" stroke="#333" stroke-width="3" stroke-linecap="round" /><line x1="111" y1="80" x2="125" y2="80" stroke="#333" stroke-width="3" stroke-linecap="round" /></g>
+                        
+                        <path id="pet-nose" d="M94,95 Q100,103 106,95" fill="#333" />
+
+                        <g class="bone-mouth" id="mouth-bone">
+                            <rect x="-20" y="-4" width="40" height="8" fill="#f8f9fa" stroke="#d1d5db" />
+                            <circle cx="-20" cy="-4" r="5" fill="#f8f9fa" /><circle cx="-20" cy="4" r="5" fill="#f8f9fa" />
+                            <circle cx="20" cy="-4" r="5" fill="#f8f9fa" /><circle cx="20" cy="4" r="5" fill="#f8f9fa" />
+                        </g>
+                    </g>
+                </g>
+            </svg>
+        </div>
+    </div>
+
+    <div id="video-container">
+        <video id="input_video"></video>
+        <canvas id="output_canvas"></canvas>
+    </div>
+
+    <script>
+        // 扩展基因库，包含路径数据
+        const genes = {
+            ears: [
+                { l: "M70,70 Q50,20 40,70", r: "M130,70 Q150,20 160,70" }, // 尖耳
+                { l: "M70,65 Q45,55 40,115 Q55,125 75,105", r: "M130,65 Q155,55 160,115 Q145,125 125,105" }, // 垂耳
+                { l: "M75,55 A20,20 0 1,0 55,75", r: "M125,55 A20,20 0 1,1 145,75" } // 圆耳
+            ],
+            tails: [
+                { d: "M0,0 Q-30,-20 -45,10", w: 12 }, // 普通尾巴
+                { d: "M0,0 Q-10,-40 -20,0 Q-30,40 -40,0", w: 8 }, // 卷尾巴
+                { d: "M0,0 L-50,15", w: 18 } // 短粗尾巴
+            ],
+            colors: [
+                { main: '#ffcc80', dark: '#fb8c00', bg: '#fdf6ec' }, // 橘色
+                { main: '#f48fb1', dark: '#c2185b', bg: '#fce4ec' }, // 粉色
+                { main: '#80cbc4', dark: '#00796b', bg: '#e0f2f1' }, // 青色
+                { main: '#b0bec5', dark: '#546e7a', bg: '#eceff1' }, // 灰色
+                { main: '#dce775', dark: '#afb42b', bg: '#f9fbe7' }  // 青柠
+            ]
+        };
+
+        function evolve() {
+            // 1. 颜色突变
+            const col = genes.colors[Math.floor(Math.random() * genes.colors.length)];
+            document.documentElement.style.setProperty('--pet-main', col.main);
+            document.documentElement.style.setProperty('--pet-dark', col.dark);
+            document.documentElement.style.setProperty('--bg-color', col.bg);
+
+            // 2. 耳朵突变
+            const earType = genes.ears[Math.floor(Math.random() * genes.ears.length)];
+            document.getElementById('ear-l').setAttribute('d', earType.l);
+            document.getElementById('ear-r').setAttribute('d', earType.r);
+
+            // 3. 尾巴突变
+            const tailType = genes.tails[Math.floor(Math.random() * genes.tails.length)];
+            const tailElement = document.getElementById('pet-tail');
+            tailElement.setAttribute('d', tailType.d);
+            tailElement.style.strokeWidth = tailType.w;
+
+            // 4. 大小突变 (0.8 - 1.2)
+            const scale = (Math.random() * 0.4 + 0.8).toFixed(2);
+            document.documentElement.style.setProperty('--pet-scale', scale);
+
+            // 5. 提示
+            document.getElementById('status-bar').innerText = "基因突变完成！这只小狗看起来不太一样了。";
+
+            // 特效
+            for(let i=0; i<5; i++) {
+                setTimeout(() => createParticle('🧬', window.innerWidth/2 + (Math.random()*200-100), window.innerHeight/2 + (Math.random()*200-100)), i*100);
+            }
+        }
+
+        const videoElement = document.getElementById('input_video');
+        const canvasElement = document.getElementById('output_canvas');
+        const canvasCtx = canvasElement.getContext('2d');
+        const handCursor = document.getElementById('hand-cursor');
+        const petContainer = document.getElementById('pet-container');
+        const petHead = document.getElementById('pet-head');
+        const bone = document.getElementById('item-bone');
+        const ball = document.getElementById('item-ball');
+        const loader = document.getElementById('loader');
+
+        let grabbedItem = null;
+        let isTouching = false;
+        let isBusy = false; 
+        let isFlashZoom = false;
+        let petPos = { left: window.innerWidth / 2 - 200, top: window.innerHeight / 2 - 200 };
+        
+        function setPetEyes(state) {
+            document.getElementById('eyes-normal').style.display = state === 'normal' ? 'block' : 'none';
+            document.getElementById('eyes-happy').style.display = state === 'happy' ? 'block' : 'none';
+            document.getElementById('eyes-closed').style.display = state === 'closed' ? 'block' : 'none';
+        }
+
+        function createParticle(char, x, y) {
+            const p = document.createElement('div');
+            p.className = 'particle'; p.innerText = char;
+            p.style.left = x + 'px'; p.style.top = y + 'px';
+            p.style.setProperty('--dx', (Math.random() * 200 - 100) + 'px');
+            p.style.setProperty('--dy', (Math.random() * -200 - 50) + 'px');
+            document.body.appendChild(p);
+            setTimeout(() => p.remove(), 1000);
+        }
+
+        function playAnim(type) {
+            if (isBusy || isFlashZoom) return;
+            isBusy = true;
+            setPetEyes('happy');
+            
+            if (type === 'roll') {
+                petContainer.classList.add('anim-roll');
+                document.getElementById('status-bar').innerText = "看我的！超级无敌小狗滚！";
+                setTimeout(() => {
+                    petContainer.classList.remove('anim-roll');
+                    finishAnim();
+                }, 800);
+            } else if (type === 'dance') {
+                petContainer.classList.add('anim-dance');
+                document.getElementById('status-bar').innerText = "一起来跳舞吧！汪汪！";
+                setTimeout(() => {
+                    petContainer.classList.remove('anim-dance');
+                    finishAnim();
+                }, 3000);
+            } else if (type === 'flip') {
+                petContainer.classList.add('anim-flip');
+                document.getElementById('status-bar').innerText = "左右横跳！你看得到我吗？";
+                const flipParticles = setInterval(() => {
+                    createParticle('💨', petPos.left + 200, petPos.top + 200);
+                }, 200);
+                setTimeout(() => {
+                    clearInterval(flipParticles);
+                    petContainer.classList.remove('anim-flip');
+                    finishAnim();
+                }, 2000);
+            }
+        }
+
+        function finishAnim() {
+            setPetEyes('normal');
+            isBusy = false;
+            document.getElementById('status-bar').innerText = "它正在到处溜达...伸出手来吸引它！";
+        }
+
+        function roam() {
+            if (isBusy || isTouching || isFlashZoom || grabbedItem) return;
+            const maxX = window.innerWidth - 400;
+            const maxY = window.innerHeight - 400;
+            petPos.left = Math.random() * maxX;
+            petPos.top = Math.random() * maxY;
+            updatePetElement();
+        }
+        let roamInterval = setInterval(roam, 4000);
+
+        function updatePetElement() {
+            petContainer.style.left = petPos.left + 'px';
+            petContainer.style.top = petPos.top + 'px';
+        }
+
+        function centerPet() {
+            if (isBusy && !isFlashZoom) return; 
+            petPos.left = window.innerWidth / 2 - 200;
+            petPos.top = window.innerHeight / 2 - 200;
+            updatePetElement();
+        }
+
+        function triggerFlashZoom() {
+            if (isFlashZoom) return;
+            isFlashZoom = true;
+            isBusy = true;
+            centerPet();
+            petContainer.classList.add('flash-zoom');
+            setPetEyes('happy');
+            document.getElementById('status-bar').innerText = "哇！你是在叫我吗？(≧▽≦)";
+            for(let i=0; i<15; i++) {
+                setTimeout(() => createParticle('❤️', window.innerWidth/2 + (Math.random()*400-200), window.innerHeight/2 + (Math.random()*200-100)), i*50);
+            }
+            setTimeout(() => {
+                petContainer.classList.remove('flash-zoom');
+                setPetEyes('normal');
+                isFlashZoom = false;
+                isBusy = false;
+                document.getElementById('status-bar').innerText = "它正在到处溜达...伸出手来吸引它！";
+            }, 3000);
+        }
+
+        function onResults(results) {
+            loader.style.opacity = '0';
+            setTimeout(() => loader.style.display = 'none', 500);
+            canvasCtx.save();
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            
+            const handsDetected = results.multiHandLandmarks && results.multiHandLandmarks.length > 0;
+
+            if (handsDetected) {
+                if (!isBusy && !isFlashZoom) centerPet();
+
+                if (results.multiHandLandmarks.length >= 2) {
+                    const h1 = results.multiHandLandmarks[0][0]; 
+                    const h2 = results.multiHandLandmarks[1][0]; 
+                    const dist = Math.hypot(h1.x - h2.x, h1.y - h2.y);
+                    if (dist < 0.15) triggerFlashZoom(); 
+                }
+
+                const landmarks = results.multiHandLandmarks[0];
+                const x = (1 - landmarks[8].x) * window.innerWidth;
+                const y = landmarks[8].y * window.innerHeight;
+                const pinchDist = Math.hypot(landmarks[8].x - landmarks[4].x, landmarks[8].y - landmarks[4].y);
+                const isPinching = pinchDist < 0.05;
+
+                handCursor.style.display = 'block';
+                handCursor.style.left = x + 'px'; handCursor.style.top = y + 'px';
+
+                const petRect = petContainer.getBoundingClientRect();
+                const boneRect = bone.getBoundingClientRect();
+                const ballRect = ball.getBoundingClientRect();
+
+                if (isPinching && !grabbedItem && !isBusy) {
+                    if (x > boneRect.left && x < boneRect.right && y > boneRect.top && y < boneRect.bottom) grabbedItem = bone;
+                    else if (x > ballRect.left && x < ballRect.right && y > ballRect.top && y < ballRect.bottom) grabbedItem = ball;
+                    if (grabbedItem) grabbedItem.classList.add('grabbed');
+                }
+
+                if (grabbedItem) {
+                    if (!isPinching) {
+                        const item = grabbedItem; grabbedItem = null;
+                        const inPetArea = x > petRect.left && x < petRect.right && y > petRect.top && y < petRect.bottom;
+                        if (item === bone && inPetArea) startAction('eat');
+                        else if (item === ball && !inPetArea) startAction('fetch', {tx: x - window.innerWidth/2, ty: y - window.innerHeight/2});
+                        else resetProps();
+                    } else {
+                        grabbedItem.style.left = (x - 40) + 'px'; grabbedItem.style.top = (y - 20) + 'px';
+                    }
+                } else if (!isBusy) {
+                    const centerX = petRect.left + petRect.width/2;
+                    const centerY = petRect.top + petRect.height/3;
+                    const dist = Math.hypot(x - centerX, y - centerY);
+
+                    if (dist < 100) {
+                        if (!isTouching) { isTouching = true; setPetEyes('closed'); document.documentElement.style.setProperty('--wag-speed', '0.3s'); }
+                        createParticle('❤️', x, y);
+                    } else {
+                        if (isTouching) { isTouching = false; setPetEyes('normal'); document.documentElement.style.setProperty('--wag-speed', '0.8s'); }
+                    }
+                }
+                
+                const dx = (x - (petPos.left + 200)) / 15;
+                const dy = (y - (petPos.top + 200)) / 15;
+                petHead.style.transform = `translate(${dx}px, ${dy}px)`;
+            } else {
+                handCursor.style.display = 'none';
+            }
+            canvasCtx.restore();
+        }
+
+        function resetProps() {
+            bone.style.left = 'calc(50% - 150px)'; bone.style.bottom = '80px'; bone.style.top = 'auto';
+            ball.style.left = 'calc(50% + 100px)'; ball.style.bottom = '80px'; ball.style.top = 'auto';
+            bone.style.display = 'block'; ball.style.display = 'block';
+            bone.classList.remove('grabbed'); ball.classList.remove('grabbed');
+        }
+
+        function startAction(type, data) {
+            isBusy = true; isTouching = false;
+            if (type === 'eat') {
+                bone.style.display = 'none'; petContainer.classList.add('eating'); setPetEyes('happy');
+                setTimeout(() => { petContainer.classList.remove('eating'); setPetEyes('normal'); resetProps(); isBusy = false; }, 2000);
+            } else if (type === 'fetch') {
+                ball.style.display = 'none'; setPetEyes('happy');
+                const oldLeft = petPos.left, oldTop = petPos.top;
+                petPos.left += data.tx; petPos.top += data.ty; updatePetElement();
+                setTimeout(() => { petPos.left = oldLeft; petPos.top = oldTop; updatePetElement(); setPetEyes('normal'); resetProps(); isBusy = false; }, 1200);
+            }
+        }
+
+        window.onload = function() {
+            const initHands = () => {
+                if (typeof Hands !== 'undefined') {
+                    const hands = new Hands({ locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}` });
+                    hands.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.7, minTrackingConfidence: 0.7 });
+                    hands.onResults(onResults);
+
+                    const camera = new Camera(videoElement, { onFrame: async () => { await hands.send({image: videoElement}); }, width: 640, height: 480 });
+                    camera.start();
+                    document.getElementById('status-bar').innerText = "它正在到处溜达...伸出手来吸引它！";
+                } else {
+                    console.log("Hands API not ready, retrying...");
+                    setTimeout(initHands, 500);
+                }
+            };
+            
+            initHands();
+            updatePetElement();
+        };
+    </script>
+</body>
+</html>
